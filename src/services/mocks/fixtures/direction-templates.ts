@@ -1,0 +1,40 @@
+import type { VisualDirectionTemplate } from "@/services/contracts/types";
+
+export const seedDirectionTemplates: VisualDirectionTemplate[] = [
+  {
+    id: "tpl-exec",
+    labelKey: "direction.executive",
+    descriptionKey: "direction.executive.desc",
+    palette: ["#0F172A", "#FF6A00", "#F1F5F9", "#94A3B8"],
+    headingFont: "IBM Plex Sans Arabic",
+    bodyFont: "IBM Plex Sans Arabic",
+    imageStyle: "تصوير تنفيذي",
+    layoutStyle: "شبكة كلاسيكية",
+    active: true,
+    order: 0,
+  },
+  {
+    id: "tpl-editorial",
+    labelKey: "direction.editorial",
+    descriptionKey: "direction.editorial.desc",
+    palette: ["#111827", "#FFFFFF", "#FF6A00", "#FDBA74"],
+    headingFont: "IBM Plex Sans Arabic",
+    bodyFont: "IBM Plex Sans Arabic",
+    imageStyle: "صور مليئة بالنص",
+    layoutStyle: "أعمدة تحريرية",
+    active: true,
+    order: 1,
+  },
+  {
+    id: "tpl-bold",
+    labelKey: "direction.bold",
+    descriptionKey: "direction.bold.desc",
+    palette: ["#FF6A00", "#0F172A", "#FFEDD5", "#FFFFFF"],
+    headingFont: "IBM Plex Sans Arabic",
+    bodyFont: "IBM Plex Sans Arabic",
+    imageStyle: "ألوان جريئة",
+    layoutStyle: "عناوين ضخمة",
+    active: true,
+    order: 2,
+  },
+];

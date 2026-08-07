@@ -1,0 +1,4448 @@
+openapi: 3.1.0
+info:
+  title: Siyaq API
+  version: "1.0.0"
+  description: |
+    عقد REST لتطبيق «سياق». جميع الاستجابات JSON مع الغلاف القياسي
+    `{ data, meta?, request_id }`، والأخطاء ضمن `{ error: { code, message }, request_id }`.
+    المصادقة عبر جلسة خادمية opaque في Cookie من نوع HttpOnly، مع حماية CSRF للعمليات الموثّقة. الطوابع الزمنية ISO 8601 UTC والمعرّفات UUID.
+
+    كل endpoint يحمل:
+      * `operationId` ثابت وفريد
+      * `tags` ضمن المجموعات أدناه
+      * 200/201/202 يحمل `Envelope<...>` صريح
+      * 204 بدون body
+      * 4xx يربط أكواد الأخطاء بقائمة `ErrorCode` الموحدة
+
+    المجموعات: auth, identities, presentations, slides, versions, exports, sharing,
+    credits, billing, notifications, support, account, agent, admin, audit, mcp.
+
+servers:
+  - url: /api/v1
+
+security:
+  - cookieAuth: []
+
+tags:
+  - name: auth
+  - name: identities
+  - name: presentations
+  - name: slides
+  - name: versions
+  - name: exports
+  - name: sharing
+  - name: credits
+  - name: billing
+  - name: notifications
+  - name: support
+  - name: account
+  - name: agent
+  - name: admin
+  - name: audit
+  - name: mcp
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: syaaq_session
+      description: >-
+        Opaque rotating server-side session id. Production cookie attributes:
+        HttpOnly, Secure, SameSite=Lax (or Strict where compatible), Path=/,
+        and no Domain attribute.
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: >-
+        Required with cookieAuth on authenticated unsafe methods. Compare to
+        the session-bound token and verify Origin/Referer.
+  headers:
+    SessionSetCookie:
+      description: >-
+        Sets the opaque rotating syaaq_session cookie with HttpOnly, Secure,
+        SameSite=Lax (or Strict where compatible), Path=/, and no Domain.
+      schema: { type: string }
+    SessionClearCookie:
+      description: Clears the syaaq_session cookie (Max-Age=0) on logout.
+      schema: { type: string }
+    GoogleOAuthTransactionSetCookie:
+      description: >-
+        Sets the short-lived HttpOnly `syaaq_google_oauth_tx` transaction cookie
+        that binds the server-side state, nonce, and PKCE verifier/challenge
+        for the Authorization Code + PKCE Google flow. Attributes: HttpOnly,
+        Secure, SameSite=Lax (or Strict where compatible), Path=/, and no
+        Domain. Max-Age matches the 10-minute transaction TTL and the cookie is
+        cleared on `/auth/google/callback` consumption.
+      schema: { type: string }
+  parameters:
+    # ترويسة إلزامية على كل عملية تستهلك كريديت أو تنشئ عملية دفع.
+    # الخادم يخزّن نتيجة أول طلب بالمفتاح ويعيدها حرفياً لأي إعادة إرسال
+    # خلال 24 ساعة، فلا تُخصم الكريديت مرتين عند ضغطة مزدوجة أو إعادة محاولة.
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 8, maxLength: 64 }
+    # ترقيم cursor-based موحّد. الرد يحمل `meta.next_cursor`؛ غيابه يعني
+    # انتهاء النتائج. راجع docs/api-contracts.md.
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+  schemas:
+    Envelope:
+      type: object
+      required: [data, request_id]
+      properties:
+        data: {}
+        meta:
+          type: object
+          additionalProperties: true
+        request_id: { type: string, format: uuid }
+    ErrorCode:
+      type: string
+      enum:
+        - UNAUTHORIZED
+        - SESSION_EXPIRED
+        - FORBIDDEN
+        - NOT_FOUND
+        - VALIDATION
+        - CONFLICT
+        - IDENTITY_LIMIT_REACHED
+        - IDENTITY_REQUIRED
+        - INSUFFICIENT_CREDITS
+        - FREE_DAILY_ONLY_NEW
+        - EXPORT_DISABLED
+        - SHARE_DISABLED
+        - PAYMENT_FAILED
+        - SUBSCRIPTION_EXPIRED
+        - SUBSCRIPTION_REQUIRED
+        - ACCOUNT_SUSPENDED
+        - PENDING_DELETION
+        - TOKEN_INVALID
+        - FILE_TOO_LARGE
+        - UNSUPPORTED_MEDIA_TYPE
+        - RATE_LIMITED
+        - SERVER
+        - OFFLINE
+    Error:
+      type: object
+      required: [error, request_id]
+      properties:
+        request_id: { type: string, format: uuid }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { $ref: "#/components/schemas/ErrorCode" }
+            message: { type: string }
+            details:
+              type: object
+              additionalProperties: true
+            field_errors:
+              type: object
+              additionalProperties:
+                type: array
+                items: { type: string }
+    Role:
+      type: string
+      enum: [user, agent, admin]
+    UserStatus:
+      type: string
+      enum: [active, suspended, pending_deletion, deleted]
+    SubscriptionTier:
+      type: string
+      enum: [free, paid]
+    User:
+      type: object
+      required:
+        [
+          id,
+          email,
+          name,
+          role,
+          status,
+          subscriptionTier,
+          createdAt,
+          emailVerified,
+          googleConnected,
+          referralCode,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        status: { $ref: "#/components/schemas/UserStatus" }
+        subscriptionTier: { $ref: "#/components/schemas/SubscriptionTier" }
+        emailVerified: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        deletionScheduledAt: { type: string, format: date-time }
+        googleConnected: { type: boolean }
+        avatarUrl: { type: string, format: uri }
+        referralCode: { type: string }
+        referredBy: { type: string, format: uuid, nullable: true }
+    Session:
+      type: object
+      required: [user, expiresAt, csrfToken]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        expiresAt: { type: string, format: date-time }
+        csrfToken: { type: string, readOnly: true }
+    IdentityStatus:
+      type: string
+      enum: [draft, uploading, analyzing, review_required, ready, failed, archived]
+    IdentitySource:
+      type: string
+      enum: [pdf, logo_manual, url, combined]
+    IdentityColorRoles:
+      type: object
+      additionalProperties: false
+      properties:
+        brand: { type: string }
+        accent: { type: string }
+        surface: { type: string }
+        surfaceAlt: { type: string }
+        text: { type: string }
+        textMuted: { type: string }
+        border: { type: string }
+        success: { type: string }
+        warning: { type: string }
+        danger: { type: string }
+    IdentityTypography:
+      type: object
+      required:
+        [
+          arabicStack,
+          englishStack,
+          headingStack,
+          bodyStack,
+          sizeScale,
+          lineHeight,
+          headingWeight,
+          bodyWeight,
+        ]
+      properties:
+        arabicStack: { type: string }
+        englishStack: { type: string }
+        headingStack: { type: string, enum: [arabic, english] }
+        bodyStack: { type: string, enum: [arabic, english] }
+        headingFamily: { type: string }
+        bodyFamily: { type: string }
+        sizeScale:
+          type: object
+          required: [h1, h2, h3, body, caption]
+          properties:
+            h1: { type: number, minimum: 0.1 }
+            h2: { type: number, minimum: 0.1 }
+            h3: { type: number, minimum: 0.1 }
+            body: { type: number, minimum: 0.1 }
+            caption: { type: number, minimum: 0.1 }
+        lineHeight: { type: number, minimum: 1 }
+        headingWeight: { type: integer, enum: [400, 500, 600, 700] }
+        bodyWeight: { type: integer, enum: [400, 500, 600, 700] }
+    IdentitySpacing:
+      type: object
+      required: [safeInset, blockGap, radius, hairline]
+      properties:
+        safeInset: { type: number, minimum: 0 }
+        blockGap: { type: number, minimum: 0 }
+        radius: { type: number, minimum: 0 }
+        hairline: { type: number, minimum: 0 }
+    IdentityTokens:
+      type: object
+      required: [colors, typography, spacing]
+      properties:
+        colors: { $ref: "#/components/schemas/IdentityColorRoles" }
+        typography: { $ref: "#/components/schemas/IdentityTypography" }
+        spacing: { $ref: "#/components/schemas/IdentitySpacing" }
+        dataViz:
+          type: array
+          items: { type: string }
+    VisualIdentity:
+      type: object
+      required:
+        [
+          id,
+          userId,
+          name,
+          status,
+          isDefault,
+          sourceMethod,
+          primaryColors,
+          secondaryColors,
+          backgroundColors,
+          arabicFont,
+          englishFont,
+          headingFont,
+          bodyFont,
+          imageStyle,
+          illustrationStyle,
+          iconStyle,
+          shapes,
+          logoNotes,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        name: { type: string }
+        status: { $ref: "#/components/schemas/IdentityStatus" }
+        isDefault: { type: boolean }
+        primaryLogoUrl: { type: string, format: uri }
+        altLogoUrl: { type: string, format: uri }
+        symbolUrl: { type: string, format: uri }
+        primaryColors:
+          type: array
+          items: { type: string }
+        secondaryColors:
+          type: array
+          items: { type: string }
+        backgroundColors:
+          type: array
+          items: { type: string }
+        arabicFont: { type: string }
+        englishFont: { type: string }
+        headingFont: { type: string }
+        bodyFont: { type: string }
+        imageStyle: { type: string }
+        illustrationStyle: { type: string }
+        iconStyle: { type: string }
+        shapes: { type: string }
+        logoNotes: { type: string }
+        tokens: { $ref: "#/components/schemas/IdentityTokens" }
+        sourceMethod: { $ref: "#/components/schemas/IdentitySource" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    VisualIdentityPatch:
+      type: object
+      additionalProperties: false
+      description: |
+        Safe PATCH envelope لـ `updateIdentity`. يحتوي فقط الحقول القابلة
+        للتعديل من قِبل المالك الحالي: الاسم والحالة وطريقة المصدر وأصول
+        الشعار ولوحات الألوان والخطوط والتوجيه البصري والرموز التصميمية.
+
+        الحقول الخادمية (`id`, `userId`, `createdAt`, `updatedAt`) وحقل
+        `isDefault` (له endpoint مخصّص `/identities/{id}/default`) غير
+        مقبولة هنا. أي خاصية إضافية مرفوضة صراحةً.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        status:
+          $ref: "#/components/schemas/IdentityStatus"
+        sourceMethod:
+          $ref: "#/components/schemas/IdentitySource"
+        primaryLogoUrl: { type: string, format: uri }
+        altLogoUrl: { type: string, format: uri }
+        symbolUrl: { type: string, format: uri }
+        primaryColors:
+          type: array
+          items: { type: string }
+        secondaryColors:
+          type: array
+          items: { type: string }
+        backgroundColors:
+          type: array
+          items: { type: string }
+        arabicFont: { type: string }
+        englishFont: { type: string }
+        headingFont: { type: string }
+        bodyFont: { type: string }
+        imageStyle: { type: string }
+        illustrationStyle: { type: string }
+        iconStyle: { type: string }
+        shapes: { type: string }
+        logoNotes: { type: string }
+        tokens: { $ref: "#/components/schemas/IdentityTokens" }
+    IdentityAnalysisJob:
+      type: object
+      required: [identityId, status, progress]
+      properties:
+        identityId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        message: { type: string }
+        updatedAt: { type: string, format: date-time }
+    PresentationTypeKey:
+      type: string
+      enum: [project, sales, pitch, exec, training, strategy]
+    PresentationType:
+      type: object
+      required: [key, nameKey, descriptionKey, icon, suggestedSlides, toneKey, active, order]
+      properties:
+        key: { $ref: "#/components/schemas/PresentationTypeKey" }
+        nameKey: { type: string }
+        descriptionKey: { type: string }
+        icon: { type: string }
+        suggestedSlides: { type: integer }
+        toneKey: { type: string }
+        active: { type: boolean }
+        order: { type: integer }
+        agentModel:
+          type: string
+          nullable: true
+          description: تجاوز نموذج التوليد لهذا النوع؛ غيابه يعني وراثة الافتراضي العام.
+        agentPrompts:
+          $ref: "#/components/schemas/AgentPrompts"
+    AgentPrompts:
+      type: object
+      properties:
+        outline: { type: string }
+        direction: { type: string }
+        generate: { type: string }
+        refine: { type: string }
+    AgentSettings:
+      type: object
+      required: [defaultModel, prompts]
+      properties:
+        defaultModel: { type: string }
+        prompts: { $ref: "#/components/schemas/AgentPrompts" }
+    SecuritySettings:
+      type: object
+      required: [sessionTimeoutMinutes, maxLoginAttempts, signupEnabled, emailVerificationRequired]
+      properties:
+        sessionTimeoutMinutes: { type: integer, minimum: 5 }
+        maxLoginAttempts: { type: integer, minimum: 1 }
+        signupEnabled: { type: boolean }
+        emailVerificationRequired: { type: boolean }
+    MessageTemplate:
+      type: object
+      required: [key, subject, body, active]
+      properties:
+        key: { type: string }
+        subject: { type: string }
+        body: { type: string }
+        active: { type: boolean }
+    BroadcastInput:
+      type: object
+      required: [audience, category, titleText, bodyText]
+      properties:
+        audience:
+          type: string
+          enum: [all, users, agents]
+        category: { $ref: "#/components/schemas/NotificationCategory" }
+        titleText: { type: string }
+        bodyText: { type: string }
+        href: { type: string, format: uri }
+    OutlineItem:
+      type: object
+      required: [id, order, title, purpose]
+      properties:
+        id: { type: string, format: uuid }
+        order: { type: integer }
+        title: { type: string }
+        purpose: { type: string }
+        sourceRefs:
+          type: array
+          items: { type: string }
+    PresentationTheme:
+      type: object
+      additionalProperties: false
+      description: |
+        سمات بصرية اختيارية للعرض تُربط بهوية المستخدم. كل الحقول
+        اختيارية لأن العرض قد يرث ثيم الهوية المختارة. الحقول المتاحة
+        تطابق `PresentationTheme` في نموذج الواجهة الأمامية
+        (`primaryColor`, `background`, `headingFont`, `bodyFont`). أي
+        خاصية إضافية مرفوضة صراحةً.
+      properties:
+        primaryColor: { type: string }
+        background: { type: string }
+        headingFont: { type: string }
+        bodyFont: { type: string }
+    PresentationCreateInput:
+      type: object
+      additionalProperties: false
+      description: |
+        حمولة إنشاء عرض جديدة. كل الحقول اختيارية — القيم الافتراضية
+        يحددها الخادم (مثلاً `status=draft` أو `awaiting_identity` عند
+        غياب الهوية). الملكية مستمّة من الجلسة؛ لا يقبل هذا المسار
+        `userId` ولا أي حقل خادمي. أي خاصية إضافية مرفوضة صراحةً.
+      properties:
+        identityId:
+          type: string
+          format: uuid
+          description: معرّف الهوية البصرية (UUID). اختياري؛ عند غيابه يبدأ العرض بحالة `awaiting_identity`.
+        typeKey:
+          $ref: "#/components/schemas/PresentationTypeKey"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        contentPrompt:
+          type: string
+          minLength: 1
+          maxLength: 10000
+          description: وصف نصي حر لموضوع العرض وجمهوره.
+    PresentationPatch:
+      type: object
+      additionalProperties: false
+      description: |
+        PATCH آمن للعرض. يحتوي فقط الحقول القابلة للتعديل من قِبل
+        المالك الحالي: `identityId`, `typeKey`, `title`, `contentPrompt`,
+        و`theme`. الحقول الخادمية (`id`, `userId`, `status`, `createdAt`,
+        `updatedAt`, `sources`, `outline`, `directions`,
+        `selectedDirectionId`, `slides`, `shareToken`, `archivedAt`) غير
+        مقبولة هنا — لمسارات عملها endpoints مخصّصة. أي خاصية إضافية
+        مرفوضة صراحةً.
+      properties:
+        identityId: { type: string, format: uuid }
+        typeKey:
+          $ref: "#/components/schemas/PresentationTypeKey"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        contentPrompt:
+          type: string
+          minLength: 1
+          maxLength: 10000
+        theme:
+          $ref: "#/components/schemas/PresentationTheme"
+    OutlineApprovalInput:
+      type: object
+      additionalProperties: false
+      required: [outline]
+      description: |
+        مخطط العرض المعتمد من المالك. يجب أن يحتوي `outline` على بند
+        واحد على الأقل بنفس بنية `OutlineItem` (id, order, title,
+        purpose). أي خاصية إضافية مرفوضة صراحةً.
+      properties:
+        outline:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/OutlineItem" }
+    VisualDirection:
+      type: object
+      required:
+        [id, labelKey, descriptionKey, palette, headingFont, bodyFont, imageStyle, layoutStyle]
+      properties:
+        id: { type: string, format: uuid }
+        labelKey: { type: string }
+        descriptionKey: { type: string }
+        palette:
+          type: array
+          items: { type: string }
+        headingFont: { type: string }
+        bodyFont: { type: string }
+        imageStyle: { type: string }
+        layoutStyle: { type: string }
+        coverThumbUrl: { type: string, format: uri }
+    VisualDirectionTemplate:
+      allOf:
+        - $ref: "#/components/schemas/VisualDirection"
+        - type: object
+          required: [order, active]
+          properties:
+            order: { type: integer }
+            active: { type: boolean }
+    SlideStatus:
+      type: string
+      enum: [queued, generating, done, failed]
+    SlideLayout:
+      type: string
+      enum: [cover, content, two-col, quote, stats, closing]
+    ElementKind:
+      type: string
+      enum: [title, text, bullets, image, shape]
+    ElementStyle:
+      type: object
+      additionalProperties: false
+      properties:
+        fontSize: { type: number }
+        color: { type: string }
+        background: { type: string }
+        align:
+          type: string
+          enum: [start, center, end]
+        fontWeight:
+          type: string
+          enum: [normal, bold]
+        fontFamily: { type: string }
+        radius: { type: number }
+        hidden: { type: boolean }
+        variant:
+          type: string
+          enum: [list, stats]
+    SlideElement:
+      type: object
+      additionalProperties: false
+      required: [id, kind, x, y, w, h, z]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: معرّف عنصر ثابت؛ يقبل UUID أو معرّف المحرّر النصي المحلي.
+        kind: { $ref: "#/components/schemas/ElementKind" }
+        x: { type: number }
+        y: { type: number }
+        w: { type: number }
+        h: { type: number }
+        z: { type: integer }
+        style: { $ref: "#/components/schemas/ElementStyle" }
+        text: { type: string }
+        items:
+          type: array
+          items: { type: string }
+        imageUrl: { type: string, format: uri }
+    Slide:
+      type: object
+      required: [id, order, title, status, layout, body, bullets]
+      properties:
+        id: { type: string, format: uuid }
+        order: { type: integer }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/SlideStatus" }
+        layout: { $ref: "#/components/schemas/SlideLayout" }
+        body: { type: string }
+        bullets:
+          type: array
+          items: { type: string }
+        imageUrl: { type: string, format: uri }
+        accentColor: { type: string }
+        notes: { type: string }
+        elements:
+          type: array
+          items: { $ref: "#/components/schemas/SlideElement" }
+    SourceFileStatus:
+      type: string
+      enum: [uploaded, analyzing, analyzed, failed]
+    SourceFile:
+      type: object
+      required: [id, name, mime, size, pages, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        mime: { type: string }
+        size: { type: integer }
+        pages: { type: integer }
+        status: { $ref: "#/components/schemas/SourceFileStatus" }
+        createdAt: { type: string, format: date-time }
+    PresentationStatus:
+      type: string
+      enum:
+        [
+          draft,
+          awaiting_identity,
+          analyzing_sources,
+          outline_generating,
+          outline_ready,
+          awaiting_approval,
+          directions_generating,
+          awaiting_direction,
+          awaiting_credit,
+          generating,
+          partial,
+          ready,
+          failed,
+          archived,
+        ]
+    Presentation:
+      type: object
+      required: [id, userId, title, status, sources, slides, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        identityId: { type: string, format: uuid }
+        typeKey: { $ref: "#/components/schemas/PresentationTypeKey" }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/PresentationStatus" }
+        contentPrompt: { type: string }
+        sources:
+          type: array
+          items: { $ref: "#/components/schemas/SourceFile" }
+        outline:
+          type: array
+          items: { $ref: "#/components/schemas/OutlineItem" }
+        directions:
+          type: array
+          items: { $ref: "#/components/schemas/VisualDirection" }
+        selectedDirectionId: { type: string, format: uuid }
+        slides:
+          type: array
+          items: { $ref: "#/components/schemas/Slide" }
+        shareToken: { type: string }
+        archivedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    GenerationJob:
+      type: object
+      required: [presentationId, status, progress]
+      properties:
+        presentationId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        remainingSlides: { type: integer }
+        message: { type: string }
+        updatedAt: { type: string, format: date-time }
+    PresentationVersion:
+      type: object
+      required: [id, presentationId, createdAt, source, label, snapshot]
+      properties:
+        id: { type: string, format: uuid }
+        presentationId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        source:
+          type: string
+          enum: [manual, ai, regenerate, restore]
+        label: { type: string }
+        snapshot:
+          type: object
+          required: [title, slides]
+          properties:
+            title: { type: string }
+            slides:
+              type: array
+              items: { $ref: "#/components/schemas/Slide" }
+            selectedDirectionId: { type: string, format: uuid }
+    ExportJob:
+      type: object
+      required: [id, presentationId, format, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        presentationId: { type: string, format: uuid }
+        format:
+          type: string
+          enum: [pptx, pdf]
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        downloadUrl: { type: string, format: uri }
+        errorMessage: { type: string }
+        createdAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+    CreditSource:
+      type: string
+      enum: [free_daily, monthly, topup, referral]
+    CreditBalance:
+      type: object
+      required: [free, monthly, topups]
+      properties:
+        free:
+          type: object
+          required: [available, capDaily, resetsAt]
+          properties:
+            available: { type: integer }
+            capDaily: { type: integer }
+            resetsAt: { type: string, format: date-time }
+        monthly:
+          type: object
+          required: [available, total]
+          properties:
+            available: { type: integer }
+            total: { type: integer }
+            expiresAt: { type: string, format: date-time }
+        topups:
+          type: array
+          items:
+            type: object
+            required: [id, available, total]
+            properties:
+              id: { type: string, format: uuid }
+              available: { type: integer }
+              total: { type: integer }
+              expiresAt: { type: string, format: date-time }
+    CreditReason:
+      type: string
+      enum:
+        [
+          slide_generation,
+          slide_regeneration,
+          slide_redesign,
+          ai_text_edit,
+          image_generation,
+          image_edit,
+          file_analysis,
+          export_pptx,
+          export_pdf,
+          share_link,
+          admin_adjustment,
+          refund,
+          referral_signup,
+          referral_subscription,
+        ]
+    CreditLedgerStatus:
+      type: string
+      enum: [estimated, reserved, consumed, refunded, failed, expired]
+    CreditLedgerEntry:
+      type: object
+      required: [id, userId, createdAt, reason, amount, balanceBefore, balanceAfter, status]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        reason: { $ref: "#/components/schemas/CreditReason" }
+        amount: { type: integer }
+        source: { $ref: "#/components/schemas/CreditSource" }
+        presentationId: { type: string, format: uuid }
+        slideId: { type: string, format: uuid }
+        balanceBefore: { type: integer }
+        balanceAfter: { type: integer }
+        status: { $ref: "#/components/schemas/CreditLedgerStatus" }
+        note: { type: string }
+        expiresAt: { type: string, format: date-time }
+    PricingConfig:
+      type: object
+      required:
+        [
+          costPerSlide,
+          freeDailySlides,
+          freeAnalysisPages,
+          costPerPageBlock,
+          pageBlockSize,
+          aiTextEdit,
+          slideRedesign,
+          imageGeneration,
+          imageEdit,
+          exportPptx,
+          exportPdf,
+          shareLink,
+          reservationPolicy,
+          subscriptionPriceSar,
+          subscriptionMonthlyCredits,
+          cancellationPolicy,
+          refundWindowDays,
+        ]
+      properties:
+        costPerSlide: { type: integer }
+        freeDailySlides: { type: integer }
+        freeAnalysisPages: { type: integer }
+        costPerPageBlock: { type: integer }
+        pageBlockSize: { type: integer }
+        aiTextEdit: { type: integer }
+        slideRedesign: { type: integer }
+        imageGeneration: { type: integer }
+        imageEdit: { type: integer }
+        exportPptx: { type: integer }
+        exportPdf: { type: integer }
+        shareLink: { type: integer }
+        reservationPolicy:
+          type: string
+          enum: [reserve_then_charge, charge_after_success]
+        subscriptionPriceSar: { type: number }
+        subscriptionMonthlyCredits: { type: integer }
+        cancellationPolicy:
+          type: string
+          enum: [period_end, immediate]
+        refundWindowDays: { type: integer }
+    CreditOperation:
+      type: string
+      enum:
+        [
+          analyze_pages,
+          generate_slides,
+          ai_text_edit,
+          slide_redesign,
+          image_gen,
+          image_edit,
+          pptx_export,
+          pdf_export,
+          share_link,
+        ]
+    CreditEstimate:
+      type: object
+      required: [operation, estimatedCredits, currency]
+      properties:
+        operation: { $ref: "#/components/schemas/CreditOperation" }
+        estimatedCredits: { type: integer }
+        currency: { type: string, enum: [credit] }
+        breakdown:
+          type: object
+          additionalProperties: { type: integer }
+    SubscriptionStatus:
+      type: string
+      enum: [free, active, past_due, cancelled_at_period_end, expired, suspended]
+    Subscription:
+      type: object
+      required: [id, userId, status, priceSar, monthlyCredits]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        priceSar: { type: number }
+        monthlyCredits: { type: integer }
+        currentPeriodStart: { type: string, format: date-time }
+        currentPeriodEnd: { type: string, format: date-time }
+        cancelAt: { type: string, format: date-time }
+    BillingPlan:
+      type: object
+      required: [key, interval, priceSar, monthlyCredits, features, active]
+      properties:
+        key:
+          type: string
+          enum: [monthly, yearly]
+        interval:
+          type: string
+          enum: [month, year]
+        priceSar: { type: number }
+        monthlyCredits: { type: integer }
+        features:
+          type: array
+          items: { type: string }
+        active: { type: boolean }
+    TopupPackage:
+      type: object
+      required: [id, nameKey, credits, priceSar, expiryMonths, active, order]
+      properties:
+        id: { type: string, format: uuid }
+        nameKey: { type: string }
+        credits: { type: integer }
+        priceSar: { type: number }
+        expiryMonths: { type: integer }
+        active: { type: boolean }
+        order: { type: integer }
+    PaymentMethod:
+      type: string
+      enum: [mada, applepay, card]
+    PaymentStatus:
+      type: string
+      enum: [pending, paid, failed, refunded, cancelled]
+    Payment:
+      type: object
+      required: [id, userId, createdAt, amountSar, taxSar, method, status, kind, reference]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        amountSar:
+          # Net/pre-tax amount (SAR). Gross total the customer pays is
+          # amountSar + taxSar.
+          type: number
+          description: Net amount before tax (SAR)
+        taxSar:
+          type: number
+          description: Tax component (SAR); gross = amountSar + taxSar
+        method: { $ref: "#/components/schemas/PaymentMethod" }
+        status: { $ref: "#/components/schemas/PaymentStatus" }
+        kind:
+          type: string
+          enum: [subscription, topup]
+        reference: { type: string }
+        invoiceId: { type: string, format: uuid }
+    Invoice:
+      type: object
+      required: [id, userId, paymentId, number, issuedAt, amountSar, taxSar, totalSar, lineItems]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        paymentId: { type: string, format: uuid }
+        number: { type: string }
+        issuedAt: { type: string, format: date-time }
+        amountSar:
+          type: number
+          description: Net amount before tax (SAR)
+        taxSar:
+          type: number
+          description: Tax component (SAR)
+        totalSar:
+          type: number
+          description: Gross total including tax (SAR); amountSar + taxSar
+        lineItems:
+          type: array
+          items:
+            type: object
+            required: [description, amountSar]
+            properties:
+              description: { type: string }
+              amountSar: { type: number }
+    NotificationCategory:
+      type: string
+      enum:
+        [
+          subscription_expiring,
+          monthly_credits_expiring,
+          topup_expiring,
+          generation_ready,
+          ticket_reply,
+          system,
+        ]
+    Notification:
+      type: object
+      required: [id, userId, createdAt, category, titleKey, bodyKey]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        category: { $ref: "#/components/schemas/NotificationCategory" }
+        titleKey: { type: string }
+        bodyKey: { type: string }
+        titleText:
+          type: string
+          description: نص حر يُعرض بدلاً من titleKey (لإشعارات البث الإداري).
+        bodyText:
+          type: string
+          description: نص حر يُعرض بدلاً من bodyKey (لإشعارات البث الإداري).
+        bodyArgs:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: number
+        readAt: { type: string, format: date-time }
+        href: { type: string }
+    NotificationPreferences:
+      type: object
+      required: [inApp, email, subscriptionLeadDays, monthlyLeadDays, topupLeadDays]
+      properties:
+        inApp: { type: boolean }
+        email: { type: boolean }
+        marketing: { type: boolean }
+        subscriptionLeadDays: { type: integer }
+        monthlyLeadDays: { type: integer }
+        topupLeadDays: { type: integer }
+    TicketPriority:
+      type: string
+      enum: [low, normal, high, urgent]
+    TicketStatusConfig:
+      type: object
+      required: [key, labelKey, color, order, isFinal]
+      properties:
+        key: { type: string }
+        labelKey: { type: string }
+        color: { type: string }
+        order: { type: integer }
+        isFinal: { type: boolean }
+    TicketCategoryConfig:
+      type: object
+      required: [key, labelKey, order]
+      properties:
+        key: { type: string }
+        labelKey: { type: string }
+        order: { type: integer }
+    TicketStatus:
+      type: string
+      enum: [open, pending, resolved, closed]
+    Ticket:
+      type: object
+      required:
+        [
+          id,
+          userId,
+          subject,
+          description,
+          categoryKey,
+          statusKey,
+          priority,
+          createdAt,
+          updatedAt,
+          replies,
+          internalNotes,
+          attachments,
+          escalated,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        subject: { type: string }
+        description: { type: string }
+        categoryKey: { type: string }
+        statusKey: { type: string }
+        priority: { $ref: "#/components/schemas/TicketPriority" }
+        assignedAgentId: { type: string, format: uuid }
+        presentationId: { type: string, format: uuid }
+        paymentId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        replies:
+          type: array
+          items: { $ref: "#/components/schemas/TicketReply" }
+        internalNotes:
+          type: array
+          items: { $ref: "#/components/schemas/TicketNote" }
+        attachments:
+          type: array
+          items:
+            type: object
+            required: [id, name, size]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              size: { type: integer }
+        escalated: { type: boolean }
+    TicketReply:
+      type: object
+      required: [id, authorId, authorRole, createdAt, message]
+      properties:
+        id: { type: string, format: uuid }
+        authorId: { type: string, format: uuid }
+        authorRole: { $ref: "#/components/schemas/Role" }
+        createdAt: { type: string, format: date-time }
+        message: { type: string }
+    TicketNote:
+      type: object
+      required: [id, authorId, createdAt, message]
+      properties:
+        id: { type: string, format: uuid }
+        authorId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        message: { type: string }
+    AuditLogEntry:
+      type: object
+      required:
+        [id, actorId, actorRole, action, entityType, entityId, createdAt, ipAddress, requestId]
+      properties:
+        id: { type: string, format: uuid }
+        actorId: { type: string, format: uuid }
+        actorRole:
+          type: string
+          enum: [user, agent, admin, system]
+        action: { type: string }
+        entityType: { type: string }
+        entityId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        ipAddress: { type: string }
+        requestId: { type: string }
+        before: {}
+        after: {}
+    AdminOverview:
+      type: object
+      required:
+        [
+          totalUsers,
+          activeSubs,
+          freeUsers,
+          mrrSar,
+          presentations,
+          slides,
+          creditsConsumed,
+          openTickets,
+        ]
+      properties:
+        totalUsers: { type: integer }
+        activeSubs: { type: integer }
+        freeUsers: { type: integer }
+        mrrSar: { type: number }
+        presentations: { type: integer }
+        slides: { type: integer }
+        creditsConsumed: { type: integer }
+        openTickets: { type: integer }
+    AdminUser:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          properties:
+            lastLoginAt: { type: string, format: date-time }
+    AdminMetrics:
+      type: object
+      required: [days, statusDist, subSplit, topConsumers, newUsers7d, newPres7d]
+      properties:
+        days:
+          type: array
+          items:
+            type: object
+            required: [date, consumed, granted]
+            properties:
+              date: { type: string, format: date }
+              consumed: { type: integer }
+              granted: { type: integer }
+        statusDist:
+          type: array
+          items:
+            type: object
+            required: [status, count]
+            properties:
+              status: { $ref: "#/components/schemas/PresentationStatus" }
+              count: { type: integer }
+        subSplit:
+          type: array
+          items:
+            type: object
+            required: [key, count]
+            properties:
+              key: { $ref: "#/components/schemas/SubscriptionTier" }
+              count: { type: integer }
+        topConsumers:
+          type: array
+          items:
+            type: object
+            required: [userId, name, tier, credits]
+            properties:
+              userId: { type: string, format: uuid }
+              name: { type: string }
+              tier: { $ref: "#/components/schemas/SubscriptionTier" }
+              credits: { type: integer }
+        newUsers7d: { type: integer }
+        newPres7d: { type: integer }
+    ReferralStatus:
+      type: string
+      enum: [pending, fulfilled]
+    Referral:
+      type: object
+      required:
+        [
+          id,
+          referrerId,
+          inviteeId,
+          code,
+          status,
+          signupRewardPaid,
+          subscriptionRewardPaid,
+          createdAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        referrerId: { type: string, format: uuid }
+        inviteeId: { type: string, format: uuid }
+        code: { type: string }
+        status: { $ref: "#/components/schemas/ReferralStatus" }
+        signupRewardPaid: { type: boolean }
+        subscriptionRewardPaid: { type: boolean }
+        inviteeSubscribedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    ReferralConfig:
+      type: object
+      required:
+        [enabled, inviteeSignupCredits, referrerSubscriptionCredits, inviteeSubscriptionCredits]
+      properties:
+        enabled: { type: boolean }
+        inviteeSignupCredits: { type: integer, minimum: 0 }
+        referrerSubscriptionCredits: { type: integer, minimum: 0 }
+        inviteeSubscriptionCredits: { type: integer, minimum: 0 }
+    ReferrerStat:
+      type: object
+      required: [userId, name, invites, converted, rewardsCredits]
+      properties:
+        userId: { type: string, format: uuid }
+        name: { type: string }
+        invites: { type: integer }
+        converted: { type: integer }
+        rewardsCredits: { type: integer }
+    MarketingMetrics:
+      type: object
+      required:
+        [totalReferrals, convertedReferrals, conversionRatePct, rewardsPaidCredits, topReferrers]
+      properties:
+        totalReferrals: { type: integer }
+        convertedReferrals: { type: integer }
+        conversionRatePct: { type: number }
+        rewardsPaidCredits: { type: integer }
+        topReferrers:
+          type: array
+          items: { $ref: "#/components/schemas/ReferrerStat" }
+    ExportSettings:
+      type: object
+      required: [pptxEnabled, pdfEnabled, shareEnabled]
+      properties:
+        pptxEnabled: { type: boolean }
+        pdfEnabled: { type: boolean }
+        shareEnabled: { type: boolean }
+    TaxSettings:
+      type: object
+      required: [mode, ratePct]
+      properties:
+        mode:
+          type: string
+          enum: [inclusive, exclusive, separate]
+        ratePct: { type: number }
+    PresentationTypeList:
+      type: array
+      items: { $ref: "#/components/schemas/PresentationType" }
+    IdentityList:
+      type: array
+      items: { $ref: "#/components/schemas/VisualIdentity" }
+    PresentationList:
+      type: array
+      items: { $ref: "#/components/schemas/Presentation" }
+    SlideList:
+      type: array
+      items: { $ref: "#/components/schemas/Slide" }
+    VersionList:
+      type: array
+      items: { $ref: "#/components/schemas/PresentationVersion" }
+    BillingPlanList:
+      type: array
+      items: { $ref: "#/components/schemas/BillingPlan" }
+    TopupPackageList:
+      type: array
+      items: { $ref: "#/components/schemas/TopupPackage" }
+    InvoiceList:
+      type: array
+      items: { $ref: "#/components/schemas/Invoice" }
+    PaymentList:
+      type: array
+      items: { $ref: "#/components/schemas/Payment" }
+    NotificationList:
+      type: array
+      items: { $ref: "#/components/schemas/Notification" }
+    TicketList:
+      type: array
+      items: { $ref: "#/components/schemas/Ticket" }
+    AuditLogList:
+      type: array
+      items: { $ref: "#/components/schemas/AuditLogEntry" }
+    AdminUserList:
+      type: array
+      items: { $ref: "#/components/schemas/AdminUser" }
+    DirectionTemplateList:
+      type: array
+      items: { $ref: "#/components/schemas/VisualDirectionTemplate" }
+    TicketStatusList:
+      type: array
+      items: { $ref: "#/components/schemas/TicketStatusConfig" }
+    TicketCategoryList:
+      type: array
+      items: { $ref: "#/components/schemas/TicketCategoryConfig" }
+    PublicPresentation:
+      type: object
+      required: [id, title, slides, typeKey]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        typeKey: { $ref: "#/components/schemas/PresentationTypeKey" }
+        slides:
+          type: array
+          items: { $ref: "#/components/schemas/Slide" }
+        identity:
+          type: object
+          properties:
+            headingFont: { type: string }
+            bodyFont: { type: string }
+            palette:
+              type: array
+              items: { type: string }
+
+    SessionEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Session" }
+    GoogleAuthorization:
+      type: object
+      required: [authorizationUrl]
+      additionalProperties: false
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+          description: >-
+            عنوان Google الكامل لإعادة التوجيه (`https://accounts.google.com/o/oauth2/v2/auth?...`).
+            يحتوي على `state` و`code_challenge` و`code_challenge_method=S256` و`nonce` اللازمة
+            لإكمال تدفق Authorization Code + PKCE.
+    GoogleAuthorizationEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/GoogleAuthorization" }
+    AccountDeletionSummary:
+      type: object
+      required: [user, scheduledAt, msRemaining, contents]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        scheduledAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: لحظة الجدولة (ISO 8601 UTC)؛ `null` إن لم يُطلب حذف بعد.
+        msRemaining:
+          type: integer
+          minimum: 0
+          description: الميلي ثانية المتبقية حتى الحذف النهائي (`0` إن لم يكن في فترة السماح).
+        contents:
+          type: object
+          required:
+            [
+              presentations,
+              slides,
+              identities,
+              pendingTickets,
+              hasActiveSubscription,
+              subscriptionTier,
+            ]
+          properties:
+            presentations: { type: integer, minimum: 0 }
+            slides: { type: integer, minimum: 0 }
+            identities: { type: integer, minimum: 0 }
+            pendingTickets:
+              type: integer
+              minimum: 0
+              description: تذاكر دعم مفتوحة (`open/pending`) ستفقد مع الحذف.
+            hasActiveSubscription: { type: boolean }
+            subscriptionTier:
+              $ref: "#/components/schemas/SubscriptionTier"
+              nullable: true
+              description: باقة الاشتراك النشطة وقت الملخص، أو `null` إن لم يكن هناك اشتراك.
+    AccountDeletionSummaryEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AccountDeletionSummary" }
+    UserEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/User" }
+    IdentityEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/VisualIdentity" }
+    IdentityListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/IdentityList" }
+    IdentityAnalysisEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/IdentityAnalysisJob" }
+    SourceFileEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/SourceFile" }
+    SourceFileListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/SourceFile" }
+    PasswordResetRequestEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [sent, email]
+              properties:
+                sent: { type: boolean, const: true }
+                email: { type: string, format: email }
+    PresentationEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Presentation" }
+    PresentationListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PresentationList" }
+    DirectionTemplateListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/DirectionTemplateList" }
+    DirectionTemplateEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/VisualDirectionTemplate" }
+    OutlineEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/OutlineItem" }
+    DirectionListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/VisualDirection" }
+    GenerationJobEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/GenerationJob" }
+    ShareLink:
+      type: object
+      required: [token, url, createdAt]
+      properties:
+        token: { type: string }
+        url: { type: string, format: uri }
+        createdAt: { type: string, format: date-time }
+    ShareLinkEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/ShareLink" }
+    PublicPresentationEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PublicPresentation" }
+    SlideListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/SlideList" }
+    SlideEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Slide" }
+    VersionListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/VersionList" }
+    VersionEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PresentationVersion" }
+    ExportJobEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/ExportJob" }
+    CreditBalanceEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/CreditBalance" }
+    CreditLedgerEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/CreditLedgerEntry" }
+    CreditLedgerEntryEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/CreditLedgerEntry" }
+    PricingConfigEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PricingConfig" }
+    CreditEstimateEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/CreditEstimate" }
+    SubscriptionEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Subscription" }
+    BillingPlanListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/BillingPlanList" }
+    TopupPackageListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/TopupPackageList" }
+    PaymentListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PaymentList" }
+    InvoiceListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/InvoiceList" }
+    InvoiceEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Invoice" }
+    NotificationListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/NotificationList" }
+    NotificationEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Notification" }
+    NotificationPreferencesEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/NotificationPreferences" }
+    TicketEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Ticket" }
+    TicketListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/TicketList" }
+    TicketStatusListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/TicketStatusList" }
+    TicketCategoryListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/TicketCategoryList" }
+    AdminOverviewEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AdminOverview" }
+    AdminMetricsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AdminMetrics" }
+    ReferralListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/Referral" }
+    MarketingMetricsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/MarketingMetrics" }
+    ReferralConfigEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/ReferralConfig" }
+    AgentSettingsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AgentSettings" }
+    AuditLogEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AuditLogList" }
+    AdminUserEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AdminUser" }
+    AdminUserListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AdminUserList" }
+    BroadcastEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [count]
+              properties:
+                count: { type: integer }
+    CreditLedgerListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/CreditLedgerEntry" }
+    MessageTemplateEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/MessageTemplate" }
+    MessageTemplateListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/MessageTemplate" }
+    SecuritySettingsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/SecuritySettings" }
+    PricingConfigAdminEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PricingConfig" }
+    TopupPackageEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/TopupPackage" }
+    PresentationTypeEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PresentationType" }
+    PresentationTypeListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PresentationTypeList" }
+    ExportSettingsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/ExportSettings" }
+    TaxSettingsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/TaxSettings" }
+    ManifestEntry:
+      type: object
+      required: [name, description, path, auth]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        path: { type: string }
+        auth: { type: boolean }
+    Manifest:
+      type: object
+      required: [version, tools]
+      properties:
+        version: { type: string }
+        tools:
+          type: array
+          items: { $ref: "#/components/schemas/ManifestEntry" }
+    ManifestEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/Manifest" }
+    McpPresentationTypeListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PresentationTypeList" }
+    McpPricingEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/PricingConfig" }
+    McpSampleOutline:
+      type: object
+      required: [topic, slidesCount, outline]
+      properties:
+        topic: { type: string }
+        slidesCount: { type: integer }
+        outline:
+          type: array
+          items:
+            type: object
+            required: [title, purpose]
+            properties:
+              title: { type: string }
+              purpose: { type: string }
+    McpSampleOutlineEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/McpSampleOutline" }
+
+paths:
+  /auth/register:
+    post:
+      tags: [auth]
+      operationId: registerUser
+      summary: Register a new user
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 6 }
+                name: { type: string }
+                referralCode:
+                  type: string
+                  description: كود الريفيرال المستخدم عند التسجيل (اختياري). عند توفيره يُنشأ سجل إحالة ويُمنح المدعو كريديت المكافأة إن كان البرنامج مفعّلاً.
+      responses:
+        "201":
+          description: Session issued; sets the HttpOnly session cookie
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SessionSetCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionEnvelope" }
+        "409":
+          description: CONFLICT — البريد مستخدم مسبقاً
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: loginUser
+      summary: Log in with email/password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: OK; sets the HttpOnly session cookie
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SessionSetCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionEnvelope" }
+        "401":
+          description: UNAUTHORIZED — بريد أو كلمة مرور غير صحيحة
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: ACCOUNT_SUSPENDED
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: PENDING_DELETION
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/google/authorize:
+    post:
+      tags: [auth]
+      operationId: beginGoogleOAuth
+      summary: ابتدئ تدفق OAuth مع Google (Authorization Code + PKCE)
+      description: |
+        ينشئ الخادم معاملة صالحة لمدة 10 دقائق تُخزَّن جانب الخادم، تُولَّد
+        لها قيمة `state` و`nonce` و**زوج PKCE** (verifier/challenge). يحفظ
+        الخادم هذه القيم في كوكي HttpOnly موقّت للمعاملة ويُرجع **فقط**
+        عنوان Google المصرّح (`authorizationUrl`) للتطبيق. لا تُعاد أي من
+        القيم السرّية (`codeVerifier`، `nonce`) إلى JavaScript.
+      security: []
+      responses:
+        "200":
+          description: OK — عنوان Google للمتابعة (المعاملة محفوظة في كوكي HttpOnly)
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/GoogleOAuthTransactionSetCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoogleAuthorizationEnvelope" }
+
+  /auth/google/callback:
+    post:
+      tags: [auth]
+      operationId: completeGoogleOAuth
+      summary: إكمال تدفق OAuth مع Google (Authorization Code + PKCE)
+      description: |
+        يستقبل الخادم `{code, state}` من العميل. يتحقق من تطابق `state`
+        وضمن صلاحية المعاملة (10 دقائق) وعدم استهلاكها، ويستبدل `code`
+        عند Google باستخدام `codeVerifier` المُخزَّن. يتحقق من `issuer`
+        و`audience` و`nonce` و`email_verified`، ثم يستهلك المعاملة ويُصدر
+        جلسة HttpOnly جديدة بكامل الصلاحيات مع تدوير معرّف الجلسة.
+        **لا يُعاد أي `codeVerifier` أو `nonce` إلى JavaScript** في أي
+        استجابة (نجاح أو خطأ). الفشل (معاملة غير معروفة / مستهلكة / منتهية
+        / فشل تبادل الـ code / فشل التحقق من المعرّفات) يُرجع
+        `TOKEN_INVALID` (400) أو `UNAUTHORIZED` (401) **بدون كشف معرّف
+        مستخدم ثابت** ولا تفاصيل تعداد.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, state]
+              additionalProperties: false
+              properties:
+                code: { type: string, minLength: 1 }
+                state: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: OK؛ يصدر الخادم جلسة HttpOnly جديدة (مع تدوير المعرّف)
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SessionSetCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionEnvelope" }
+        "400":
+          description: TOKEN_INVALID — معاملة غير معروفة / مستهلكة / منتهية / فشل التحقق
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: UNAUTHORIZED — فشل تبادل الـ code أو رفض `email_verified`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logoutUser
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      responses:
+        "204":
+          description: No Content; clears the session cookie
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SessionClearCookie" }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentSession
+      summary: Current session
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionEnvelope" }
+        "401":
+          description: UNAUTHORIZED — جلسة غائبة أو منتهية
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/password/forgot:
+    post:
+      tags: [auth]
+      operationId: requestPasswordReset
+      summary: طلب رابط إعادة تعيين كلمة المرور
+      description: |
+        يرسل رابطاً موقّتاً إلى البريد. **لا يكشف** ما إذا كان البريد مسجّلاً:
+        الرد 200 في الحالتين حتى لا يُستخدم المسار لتعداد الحسابات. المُنفِّذ
+        يجب أن يطبّق تحديد معدّل على البريد وعلى عنوان IP معاً.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: OK — يُرسل الرابط إن كان البريد مسجّلاً
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PasswordResetRequestEnvelope" }
+        "429":
+          description: RATE_LIMITED
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/password/reset:
+    post:
+      tags: [auth]
+      operationId: resetPassword
+      summary: تعيين كلمة مرور جديدة برمز الاستعادة
+      description: |
+        الرمز أحادي الاستعمال ومحدود بمدة. عند النجاح تُبطَل كل الجلسات
+        القائمة للمستخدم فيُطلب منه تسجيل دخول جديد.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 6 }
+      responses:
+        "204": { description: No Content — تُبطَل الجلسات السابقة }
+        "400":
+          description: TOKEN_INVALID — رمز مجهول أو مستهلك أو منتهٍ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: VALIDATION — كلمة المرور لا تحقق الحد الأدنى
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/verify-email:
+    post:
+      tags: [auth]
+      operationId: verifyEmail
+      summary: تأكيد البريد الإلكتروني برمز التحقق
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "204": { description: No Content — أصبح `user.emailVerified` صحيحاً }
+        "400":
+          description: TOKEN_INVALID
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/verify-email/resend:
+    post:
+      tags: [auth]
+      operationId: resendVerificationEmail
+      summary: إعادة إرسال رسالة تأكيد البريد
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      responses:
+        "204": { description: No Content }
+        "409":
+          description: CONFLICT — البريد مؤكَّد أصلاً
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: RATE_LIMITED
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /identities:
+    get:
+      tags: [identities]
+      operationId: listIdentities
+      summary: List identities
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [identities]
+      operationId: createIdentity
+      summary: Create identity (initiates analysis job)
+      description: |
+        ينشئ هوية جديدة للمالك الحالي فقط — لا يقبل `userId` في الجسم أو
+        الاستعلام. حقل `method` إلزامي، وحقل `url` إلزامي فقط عندما يكون
+        `method = "url"` ويُمنع لغيرها. انظر:
+          * `VisualIdentityPatch` لمتطلبات PATCH اللاحقة،
+          * `POST /identities/{id}/sources` لرفع ملفات المصدر،
+          * `GET /identities/{id}/analysis` لمتابعة تقدم التحليل.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [method]
+              properties:
+                method: { $ref: "#/components/schemas/IdentitySource" }
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                url:
+                  type: string
+                  format: uri
+                  description: إلزامي فقط عندما method = "url"؛ يُمنع لغيرها.
+              allOf:
+                - if:
+                    properties:
+                      method: { const: url }
+                    required: [method]
+                  then:
+                    required: [method, url]
+                - if:
+                    not:
+                      properties:
+                        method: { const: url }
+                      required: [method]
+                  then:
+                    not:
+                      required: [url]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityEnvelope" }
+        "402":
+          description: IDENTITY_LIMIT_REACHED
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /identities/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [identities]
+      operationId: getIdentity
+      summary: تفاصيل هوية
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityEnvelope" }
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [identities]
+      operationId: updateIdentity
+      summary: تحديث هوية
+      description: |
+        يطبّق PATCHاً آمناً على هوية المالك الحالي فقط — لا يقبل
+        `userId` ولا الحقول الخادمية (`id`, `createdAt`, `updatedAt`,
+        `isDefault`). انظر `VisualIdentityPatch` للحقول المسموحة فقط.
+        لتغيير `isDefault` استخدم `POST /identities/{id}/default`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VisualIdentityPatch" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityEnvelope" }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [identities]
+      operationId: deleteIdentity
+      summary: حذف هوية
+      responses:
+        "204": { description: No Content }
+
+  /identities/{id}/analysis:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [identities]
+      operationId: getIdentityAnalysisJob
+      summary: Poll identity analysis job
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityAnalysisEnvelope" }
+
+  /identities/{id}/sources:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [identities]
+      operationId: listIdentitySources
+      summary: ملفات المصدر المرفوعة لهوية
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SourceFileListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [identities]
+      operationId: uploadIdentitySource
+      summary: رفع ملف مصدر (شعار أو ملف هوية) وبدء التحليل
+      description: |
+        المسار الوحيد متعدد الأجزاء في العقد. القيود التي يفرضها الخادم:
+
+        * الأنواع المقبولة: `application/pdf`, `image/png`, `image/jpeg`,
+          `image/svg+xml`, `image/webp`.
+        * الحد الأقصى للحجم: 25 ميغابايت للملف الواحد.
+        * الحد الأقصى لعدد الملفات لكل هوية: 5.
+
+        الرفع لا يحلّل الملف مباشرة — يُنشئ `SourceFile` بحالة `uploaded`
+        ثم يدفع مهمة تحليل غير متزامنة. تابِع التقدّم عبر
+        `GET /identities/{id}/analysis`.
+
+        `Idempotency-Key` مطلوب: التحليل يستهلك كريديت حسب عدد الصفحات
+        (انظر `/credits/estimate`).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                kind:
+                  type: string
+                  enum: [logo, brand_guide, other]
+                  default: other
+            encoding:
+              file:
+                contentType: application/pdf, image/png, image/jpeg, image/svg+xml, image/webp
+      responses:
+        "202":
+          description: Accepted — الملف مخزّن والتحليل مجدول
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SourceFileEnvelope" }
+        "402":
+          description: INSUFFICIENT_CREDITS — الصفحات القابلة للتحليل تتجاوز الرصيد
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: CONFLICT — تجاوز حد الملفات لكل هوية
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: FILE_TOO_LARGE
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: UNSUPPORTED_MEDIA_TYPE
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /identities/{id}/sources/{fileId}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: fileId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [identities]
+      operationId: deleteIdentitySource
+      summary: حذف ملف مصدر
+      description: |
+        لا يُعيد الكريديت المستهلك في تحليل سابق، ولا يتراجع عن الرموز
+        (`tokens`) التي استُخرجت منه بالفعل.
+      responses:
+        "204": { description: No Content }
+        "404":
+          description: NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /identities/{id}/default:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [identities]
+      operationId: setDefaultIdentity
+      summary: Set as default identity
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityEnvelope" }
+
+  /identities/{id}/duplicate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [identities]
+      operationId: duplicateIdentity
+      summary: Duplicate an identity
+      description: |
+        ينسخ هوية يملكها المستخدم الحالي إلى هوية جديدة غير افتراضية. تُشتق
+        الملكية من الجلسة ولا يقبل المسار أو الجسم `userId` من العميل.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityEnvelope" }
+        "402":
+          description: IDENTITY_LIMIT_REACHED
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /identities/templates/directions:
+    get:
+      tags: [identities]
+      operationId: listDirectionTemplates
+      summary: قوالب الاتجاهات البصرية
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectionTemplateListEnvelope" }
+
+  /presentations/types:
+    get:
+      tags: [presentations]
+      operationId: listPresentationTypes
+      summary: قائمة أنواع العروض
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationTypeListEnvelope" }
+
+  /presentations:
+    get:
+      tags: [presentations]
+      operationId: listPresentations
+      summary: List presentations
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: createPresentation
+      summary: Create presentation
+      description: |
+        ينشئ عرضاً جديداً للمالك الحالي فقط. الملكية مستمّة من الجلسة —
+        لا يقبل `userId` في المسار أو الـ query أو الجسم. الحقول كلها
+        اختيارية؛ غيّب `identityId` لبدء العرض بحالة `awaiting_identity`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PresentationCreateInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+
+  /presentations/import:
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: importPowerPoint
+      summary: استيراد ملف PowerPoint كعرض جديد
+      description: |
+        يقبل `.pptx` فقط (حتى 50 ميغابايت). الوضعان:
+
+        * `preserve` — يحافظ على تخطيط الشرائح وألوانها كما هي.
+        * `recreate` — يعيد بناء الشرائح بهوية `identityId` البصرية.
+
+        العملية غير متزامنة: الرد 202 يحمل العرض بحالة `generating`؛ تابِع
+        عبر `GET /presentations/{id}/generate/status`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file, mode]
+              properties:
+                file: { type: string, format: binary }
+                mode: { type: string, enum: [preserve, recreate] }
+                identityId:
+                  type: string
+                  format: uuid
+                  description: مطلوب حين يكون `mode` = `recreate`.
+              allOf:
+                - if:
+                    properties:
+                      mode: { const: recreate }
+                    required: [mode]
+                  then:
+                    required: [file, mode, identityId]
+                - if:
+                    properties:
+                      mode: { const: preserve }
+                    required: [mode]
+                  then:
+                    not:
+                      required: [identityId]
+            encoding:
+              file:
+                contentType: application/vnd.openxmlformats-officedocument.presentationml.presentation
+      responses:
+        "202":
+          description: Accepted — العرض أُنشئ والاستيراد قيد التنفيذ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+        "402":
+          description: INSUFFICIENT_CREDITS
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: FILE_TOO_LARGE
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: UNSUPPORTED_MEDIA_TYPE — الملف ليس pptx
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: VALIDATION — `recreate` بلا `identityId`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /presentations/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [presentations]
+      operationId: getPresentation
+      summary: تفاصيل عرض
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: updatePresentation
+      summary: تحديث عرض
+      description: |
+        يطبّق PATCHاً آمناً على عرض المالك الحالي فقط — لا يقبل
+        `userId` ولا الحقول الخادمية (`id`, `userId`, `status`,
+        `createdAt`, `updatedAt`, `sources`, `outline`, `directions`,
+        `selectedDirectionId`, `slides`, `shareToken`, `archivedAt`).
+        لتغيير الشريحة استخدم `PATCH /presentations/{id}/slides/{slideId}`،
+        وللنسخ استخدم `POST /presentations/{id}/versions` ثم
+        `restoreVersion`، وللأرشفة `POST /presentations/{id}/archive`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PresentationPatch" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: deletePresentation
+      summary: حذف عرض
+      responses:
+        "204": { description: No Content }
+
+  /presentations/{id}/duplicate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: duplicatePresentation
+      summary: Duplicate a presentation
+      description: |
+        ينسخ عرضاً يملكه المستخدم الحالي إلى عرض جديد. الملكية
+        مستمّة من الجلسة ولا يقبل المسار أو الجسم `userId` من العميل.
+        يولّد `id`, `createdAt`, `updatedAt`, و`shareToken` جديداً
+        (النسخة المكرّرة ليس لها رابط مشاركة حتى يُنشأ عبر
+        `POST /presentations/{id}/share`).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+        "404":
+          description: NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /presentations/{id}/archive:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: archivePresentation
+      summary: Archive a presentation
+      description: |
+        يؤرشف عرضاً يملكه المستخدم الحالي. العملية عكسها حذف نهائي
+        (`DELETE /presentations/{id}`) أو استرجاع يدوي — لا توجد
+        عملية `unarchive` ضمن هذا المسار. الملكية مستمّة من الجلسة.
+      responses:
+        "204": { description: No Content }
+        "404":
+          description: NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /presentations/{id}/outline:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: generateOutline
+      summary: Generate outline
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 120 }
+                contentPrompt: { type: string, minLength: 1, maxLength: 10000 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutlineEnvelope" }
+
+  /presentations/{id}/outline/approve:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: approveOutline
+      summary: Approve outline
+      description: |
+        يعتمد المالك المخطط المقترح. الحمولة الإلزامية: `outline` —
+        مصفوفة من `OutlineItem` بطول ≥ 1، بنفس بنية المخطط المولّد
+        لكن قابلة للتعديل من قِبل المالك قبل الاعتماد.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OutlineApprovalInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+        "422":
+          description: VALIDATION — المخطط فارغ أو يحتوي بنوداً غير صالحة
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /presentations/{id}/directions:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: generateDirections
+      summary: Generate three visual directions
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectionListEnvelope" }
+
+  /presentations/{id}/directions/{directionId}/select:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: directionId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: selectDirection
+      summary: Select visual direction
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+
+  /presentations/{id}/generate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - $ref: "#/components/parameters/IdempotencyKey"
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [presentations]
+      operationId: startGeneration
+      summary: Start slide generation (idempotency-key header required)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GenerationJobEnvelope" }
+        "402":
+          description: INSUFFICIENT_CREDITS
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /presentations/{id}/generate/status:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [presentations]
+      operationId: getGenerationStatus
+      summary: Poll generation job
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GenerationJobEnvelope" }
+
+  /presentations/{id}/share:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [sharing]
+      operationId: createShareLink
+      summary: إنشاء/تدوير رابط مشاركة عام
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShareLinkEnvelope" }
+
+  /share/{token}:
+    get:
+      tags: [sharing]
+      operationId: getPublicPresentation
+      security: []
+      summary: Public read-only presentation (noindex)
+      description: |
+        يقرأ عرضاً عاماً عبر رمز المشاركة. الرمز المجهول أو المُباد أو
+        المُلغى يُرجع `404 NOT_FOUND` دون كشف أي تفاصيل.
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublicPresentationEnvelope" }
+        "404":
+          description: NOT_FOUND — الرمز مجهول أو مُلغى
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /credits/balance:
+    get:
+      tags: [credits]
+      operationId: getCreditBalance
+      summary: رصيد الكريديت الحالي
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreditBalanceEnvelope" }
+
+  /credits/ledger:
+    get:
+      tags: [credits]
+      operationId: listCreditLedger
+      summary: سجل حركات الكريديت
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreditLedgerEnvelope" }
+
+  /credits/pricing:
+    get:
+      tags: [credits]
+      operationId: getPricing
+      summary: كلفة العمليات بالكريديت
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PricingConfigEnvelope" }
+
+  /credits/estimate:
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [credits]
+      operationId: estimateCredits
+      summary: Estimate cost for an operation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation]
+              properties:
+                operation: { $ref: "#/components/schemas/CreditOperation" }
+                params:
+                  type: object
+                  additionalProperties: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreditEstimateEnvelope" }
+
+  /presentations/{id}/slides:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [slides]
+      operationId: listSlides
+      summary: قائمة الشرائح
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlideListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [slides]
+      operationId: createSlide
+      summary: إضافة شريحة جديدة
+      description: |
+        يضيف شريحة جديدة في موضع `afterIndex` (0 = بداية العرض).
+        الخادم يولّد `id`, `order`, `status=queued` افتراضياً. كل
+        الحقول اختيارية، والـ `layout` الافتراضي `content` ما لم يُذكر.
+        الملكية مستمّة من الجلسة.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                afterIndex: { type: integer, minimum: 0 }
+                layout: { $ref: "#/components/schemas/SlideLayout" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlideEnvelope" }
+
+  /presentations/{id}/slides/{slideId}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: slideId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [slides]
+      operationId: updateSlide
+      summary: تعديل محتوى شريحة وعناصرها البصرية
+      description: |
+        يطبّق PATCHاً آمناً على شريحة يملكها المالك الحالي. يحتوي فقط
+        الحقول القابلة للتعديل من قِبل محرّر العرض: `title`, `body`,
+        `bullets`, `layout`, `imageUrl`, `accentColor`, `notes`, و`elements`.
+        تدعم `elements` إضافة العناصر وتحريكها وتغيير حجمها وترتيبها
+        وحذفها، مع إبقاء الحقول الخادمية `id`, `order`, و`status`
+        خارج الحمولة.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                body: { type: string }
+                bullets:
+                  type: array
+                  maxItems: 12
+                  items: { type: string, minLength: 1 }
+                layout: { $ref: "#/components/schemas/SlideLayout" }
+                imageUrl: { type: string, format: uri }
+                accentColor: { type: string }
+                notes: { type: string, maxLength: 2000 }
+                elements:
+                  type: array
+                  items: { $ref: "#/components/schemas/SlideElement" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlideEnvelope" }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [slides]
+      operationId: deleteSlide
+      summary: حذف شريحة
+      responses:
+        "204": { description: No Content }
+
+  /presentations/{id}/slides/reorder:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [slides]
+      operationId: reorderSlides
+      summary: إعادة ترتيب الشرائح
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [order]
+              properties:
+                order:
+                  type: array
+                  minItems: 1
+                  items: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlideListEnvelope" }
+
+  /presentations/{id}/slides/{slideId}/ai-edit:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: slideId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [slides]
+      operationId: aiEditSlide
+      summary: تعديل بالذكاء الاصطناعي (يستهلك كريديت)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [instruction]
+              properties:
+                instruction: { type: string, minLength: 1, maxLength: 2000 }
+                scope:
+                  type: string
+                  enum: [text, layout, both]
+                  default: text
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlideEnvelope" }
+
+  /presentations/{id}/versions:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [versions]
+      operationId: listVersions
+      summary: سجل نسخ العرض
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [versions]
+      operationId: createVersion
+      summary: إنشاء لقطة نسخة يدوية
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                label:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionEnvelope" }
+
+  /presentations/{id}/versions/{versionId}/restore:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: versionId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [versions]
+      operationId: restoreVersion
+      summary: استرجاع نسخة سابقة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationEnvelope" }
+
+  /presentations/{id}/exports:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [exports]
+      operationId: requestExport
+      summary: طلب تصدير (PPTX أو PDF)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [format]
+              properties:
+                format:
+                  type: string
+                  enum: [pptx, pdf]
+                includeNotes: { type: boolean, default: false }
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportJobEnvelope" }
+
+  /exports/{jobId}:
+    parameters:
+      - { name: jobId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [exports]
+      operationId: getExportJob
+      summary: حالة/رابط تنزيل تصدير
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportJobEnvelope" }
+
+  /share/{token}/revoke:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [sharing]
+      operationId: revokeShareLink
+      summary: إبطال رابط مشاركة
+      responses:
+        "204": { description: No Content }
+
+  /billing/plans:
+    get:
+      tags: [billing]
+      operationId: listBillingPlans
+      summary: قائمة خطط الاشتراك (شهري/سنوي)
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingPlanListEnvelope" }
+
+  /billing/subscription:
+    get:
+      tags: [billing]
+      operationId: getSubscription
+      summary: تفاصيل اشتراك المستخدم الحالي
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [billing]
+      operationId: upgrade
+      summary: بدء/تغيير اشتراك
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planKey]
+              properties:
+                planKey:
+                  type: string
+                  enum: [monthly, yearly]
+                paymentMethodId: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionEnvelope" }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [billing]
+      operationId: cancelSubscription
+      summary: إلغاء الاشتراك في نهاية الدورة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionEnvelope" }
+
+  /billing/topups:
+    get:
+      tags: [billing]
+      operationId: listTopupPackages
+      summary: باقات الشحن المتاحة
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TopupPackageListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [billing]
+      operationId: purchaseTopup
+      summary: شراء باقة كريديت
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [packageId]
+              properties:
+                packageId: { type: string, format: uuid }
+                paymentMethodId: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentListEnvelope" }
+
+  /billing/payments:
+    get:
+      tags: [billing]
+      operationId: listPayments
+      summary: سجل مدفوعات المستخدم
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentListEnvelope" }
+
+  /billing/invoices:
+    get:
+      tags: [billing]
+      operationId: listInvoices
+      summary: قائمة الفواتير
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceListEnvelope" }
+
+  /billing/invoices/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [billing]
+      operationId: getInvoice
+      summary: تفاصيل فاتورة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceEnvelope" }
+
+  /billing/webhooks/moyasar:
+    post:
+      tags: [billing]
+      operationId: moyasarWebhook
+      summary: Webhook مزوّد الدفع (توقيع HMAC)
+      security: []
+      responses:
+        "200": { description: OK }
+
+  /notifications:
+    get:
+      tags: [notifications]
+      operationId: listNotifications
+      summary: قائمة إشعارات المستخدم
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - { name: unreadOnly, in: query, schema: { type: boolean } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationListEnvelope" }
+
+  /notifications/{id}/read:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [notifications]
+      operationId: markNotificationRead
+      summary: تعليم كمقروء
+      responses:
+        "204": { description: No Content }
+
+  /notifications/read-all:
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [notifications]
+      operationId: markAllNotificationsRead
+      summary: تعليم الكل كمقروء
+      responses:
+        "204": { description: No Content }
+
+  /notifications/prefs:
+    get:
+      tags: [notifications]
+      operationId: getNotificationPrefs
+      summary: تفضيلات الإشعارات
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationPreferencesEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [notifications]
+      operationId: updateNotificationPrefs
+      summary: تحديث التفضيلات
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NotificationPreferences" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationPreferencesEnvelope" }
+
+  /support/tickets:
+    get:
+      tags: [support]
+      operationId: listUserTickets
+      summary: تذاكر المستخدم الحالي
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [support]
+      operationId: createTicket
+      summary: فتح تذكرة دعم
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, body]
+              properties:
+                subject: { type: string }
+                body: { type: string }
+                priority: { $ref: "#/components/schemas/TicketPriority" }
+                attachments:
+                  type: array
+                  items: { type: string, format: uri }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /support/tickets/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [support]
+      operationId: getTicket
+      summary: تفاصيل تذكرة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /support/tickets/{id}/messages:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [support]
+      operationId: addTicketMessage
+      summary: إضافة رد على التذكرة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string }
+                attachments:
+                  type: array
+                  items: { type: string, format: uri }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /support/tickets/{id}/close:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [support]
+      operationId: closeTicket
+      summary: إغلاق التذكرة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /account/profile:
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [account]
+      operationId: updateProfile
+      summary: تعديل بيانات الملف الشخصي
+      description: |
+        البريد **لا يُعدَّل** من هنا — تغييره يتطلب تحقّقاً جديداً وله مسار
+        مستقل. الحقول المرسلة فقط هي التي تُحدَّث.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                avatarUrl: { type: string, format: uri }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserEnvelope" }
+        "422":
+          description: VALIDATION
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /account/password:
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [account]
+      operationId: changePassword
+      summary: تغيير كلمة المرور (مستخدم مسجَّل الدخول)
+      description: |
+        يتطلب كلمة المرور الحالية. عند النجاح تُبطَل كل الجلسات الأخرى
+        وتبقى الجلسة الحالية فقط.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 6 }
+      responses:
+        "204": { description: No Content }
+        "401":
+          description: UNAUTHORIZED — كلمة المرور الحالية خاطئة
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: VALIDATION
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /account/deletion:
+    get:
+      tags: [account]
+      operationId: getAccountDeletionSummary
+      summary: ملخّص حالة الحذف للمستخدم الحالي
+      description: |
+        يرجع ملخّص الحذف للجلسة الحالية فقط. **لا يقبل معرّف مستخدم في
+        المسار أو الـ query** ولا يعيد أي معرّف مستخدم ثابت في تفاصيل
+        الأخطاء. يدعم نمط الجلسة الداخلية المقيَّدة (recovery session)
+        للحالات `pending_deletion` و`account_suspended` فقط — أي جلسة
+        استعادة قصيرة العمر HttpOnly لا تستطيع الوصول إلا إلى
+        `/auth/me`, `/auth/logout`, و`/account/deletion` (GET/DELETE).
+        نمط `account_status` **للقراءة فقط (read-only)**: يقرأ الملخّص
+        لكنه لا يعدّل حالة الحساب — `POST`/`DELETE` مرفوضان بـ 403.
+        ومن بين أنماط الجلسات المقيَّدة، جلسة `account_recovery` وحدها
+        تستطيع `DELETE` (إلغاء الحذف).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountDeletionSummaryEnvelope" }
+        "401":
+          description: UNAUTHORIZED — جلسة غائبة أو منتهية
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: VALIDATION — الـ query غير مدعوم إطلاقاً في هذا المسار
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [account]
+      operationId: requestAccountDeletion
+      summary: طلب حذف الحساب (فترة سماح)
+      description: |
+        يفعّل فترة سماح `pending_deletion`. يتطلب **جلسة كاملة** (وليس
+        جلسة استعادة). لا يقبل معرّف مستخدم في المسار أو الـ query، ولا
+        يُعاد أي معرّف مستخدم ثابت في تفاصيل الخطأ.
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserEnvelope" }
+        "401":
+          description: UNAUTHORIZED — جلسة غائبة أو منتهية
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: FORBIDDEN — جلسة الاستعادة المقيَّدة لا تستطيع بدء الحذف
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: CONFLICT — الحساب غير active أو الحذف مجدول مسبقاً (لا يُمدَّد الموعد)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: VALIDATION — الـ query أو الـ body غير مدعومين
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [account]
+      operationId: cancelAccountDeletion
+      summary: إلغاء طلب الحذف
+      description: |
+        يُلغي الحذف ويرجع الجلسة إلى الحالة الكاملة (تدوير معرّف
+        الجلسة). يقبل **جلسة الاستعادة المقيَّدة** للحالات
+        `pending_deletion` كوسيلة لاسترجاع الحساب؛ ومن بين الأنماط
+        المقيَّدة `account_recovery` وحدها تستطيع الحذف، أما نمط
+        `account_status` (للقراءة فقط) فمرفوض بـ 403. لا يقبل معرّف
+        مستخدم في المسار أو الـ query، ولا يُعاد أي معرّف مستخدم ثابت
+        في تفاصيل الخطأ.
+      responses:
+        "200":
+          description: OK
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SessionSetCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserEnvelope" }
+        "401":
+          description: UNAUTHORIZED — جلسة غائبة أو منتهية
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: FORBIDDEN — جلسة `account_status` للقراءة فقط أو الحساب معلَّق (أو CSRF/Origin فاشل)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: CONFLICT — لا يوجد حذف معلّق للإلغاء
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: VALIDATION — الـ query غير مدعوم في هذا المسار
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /agent/tickets:
+    get:
+      tags: [agent]
+      operationId: listAgentTickets
+      summary: قائمة تذاكر الدعم (وكيل)
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/TicketStatus" } }
+        - { name: priority, in: query, schema: { $ref: "#/components/schemas/TicketPriority" } }
+        - { name: assignee, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketListEnvelope" }
+
+  /agent/tickets/{id}/assign:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [agent]
+      operationId: assign
+      summary: تعيين وكيل للتذكرة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                assigneeId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /agent/tickets/{id}/status:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [agent]
+      operationId: updateAgentTicketStatus
+      summary: تغيير حالة التذكرة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: "#/components/schemas/TicketStatus" }
+                note: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /agent/tickets/{id}/notes:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [agent]
+      operationId: addNote
+      summary: إضافة ملاحظة داخلية
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /agent/tickets/{id}/escalate:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [agent]
+      operationId: escalate
+      summary: تصعيد للأدمن
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketEnvelope" }
+
+  /admin/overview:
+    get:
+      tags: [admin]
+      operationId: overview
+      summary: مؤشرات لوحة الأدمن (KPIs)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminOverviewEnvelope" }
+
+  /admin/metrics:
+    get:
+      tags: [admin]
+      operationId: metrics
+      summary: سلاسل زمنية وتحليلات (كريديت/اشتراكات/حالات)
+      parameters:
+        - { name: days, in: query, schema: { type: integer, default: 14 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminMetricsEnvelope" }
+
+  /admin/referrals:
+    get:
+      tags: [admin]
+      operationId: listReferrals
+      summary: سجل الإحالات (الريفيرال)
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/ReferralStatus" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReferralListEnvelope" }
+
+  /admin/marketing/metrics:
+    get:
+      tags: [admin]
+      operationId: marketingMetrics
+      summary: مؤشرات التسويق والريفيرال (دعوات، تحويل، مكافآت، أفضل المروّجين)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MarketingMetricsEnvelope" }
+
+  /admin/referral-config:
+    get:
+      tags: [admin]
+      operationId: getReferralConfig
+      summary: إعدادات برنامج الريفيرال
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReferralConfigEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateReferralConfig
+      summary: تحديث إعدادات الريفيرال (المكافآت والتفعيل)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReferralConfig" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReferralConfigEnvelope" }
+
+  /admin/agent-settings:
+    get:
+      tags: [admin]
+      operationId: getAgentSettings
+      summary: إعدادات أيجنتات التوليد الافتراضية (النموذج وقوالب مراحل الفلو)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentSettingsEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateAgentSettings
+      summary: تحديث الإعدادات الافتراضية للتوليد
+      description: |
+        التغييرات تسري على الأنواع التي لا تملك تجاوزات خاصة.
+        الحقول الفارغة في `prompts` تعني عدم استخدام قالب لهذه المرحلة.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentSettings" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentSettingsEnvelope" }
+
+  /admin/payments:
+    get:
+      tags: [admin]
+      operationId: listAdminPayments
+      summary: كل المدفوعات على المنصة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentListEnvelope" }
+
+  /admin/invoices:
+    get:
+      tags: [admin]
+      operationId: listAdminInvoices
+      summary: كل الفواتير على المنصة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceListEnvelope" }
+
+  /admin/ledger:
+    get:
+      tags: [admin]
+      operationId: listLedger
+      summary: سجل الكريديت العام لكل المستخدمين
+      parameters:
+        - { name: userId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreditLedgerListEnvelope" }
+
+  /admin/notifications/broadcast:
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: broadcastNotification
+      summary: إرسال إشعار جماعي لفئة من المستخدمين
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BroadcastInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BroadcastEnvelope" }
+
+  /admin/security-settings:
+    get:
+      tags: [admin]
+      operationId: getSecuritySettings
+      summary: إعدادات الأمان العامة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecuritySettingsEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateSecuritySettings
+      summary: تحديث إعدادات الأمان
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SecuritySettings" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecuritySettingsEnvelope" }
+
+  /admin/message-templates:
+    get:
+      tags: [admin]
+      operationId: listMessageTemplates
+      summary: قوالب رسائل الإشعارات والبريد
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageTemplateListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: createMessageTemplate
+      summary: إنشاء قالب رسالة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MessageTemplate" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageTemplateEnvelope" }
+
+  /admin/message-templates/{key}:
+    parameters:
+      - { name: key, in: path, required: true, schema: { type: string } }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateMessageTemplate
+      summary: تحديث قالب رسالة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MessageTemplate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageTemplateEnvelope" }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: deleteMessageTemplate
+      summary: حذف قالب رسالة
+      responses:
+        "204": { description: No Content }
+
+  /admin/users:
+    get:
+      tags: [admin]
+      operationId: listUsers
+      summary: قائمة/بحث المستخدمين
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - { name: q, in: query, schema: { type: string } }
+        - { name: role, in: query, schema: { $ref: "#/components/schemas/Role" } }
+        - { name: tier, in: query, schema: { $ref: "#/components/schemas/SubscriptionTier" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUserListEnvelope" }
+
+  /admin/users/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [admin]
+      operationId: getUser
+      summary: تفاصيل مستخدم
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUserEnvelope" }
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateUser
+      summary: تعديل الدور/الحالة/الطبقة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+                subscriptionTier: { $ref: "#/components/schemas/SubscriptionTier" }
+                status:
+                  type: string
+                  enum: [active, suspended]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUserEnvelope" }
+
+  /admin/users/{id}/credits/grant:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: grantCredits
+      summary: منح رصيد يدوي
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: integer, minimum: 1 }
+                reason: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreditLedgerEntryEnvelope" }
+
+  /admin/pricing:
+    get:
+      tags: [admin]
+      operationId: getAdminPricing
+      summary: أسعار العمليات والباقات
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PricingConfigAdminEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateAdminPricing
+      summary: تحديث تسعير عملية
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, credits]
+              properties:
+                operation: { $ref: "#/components/schemas/CreditOperation" }
+                credits: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PricingConfigAdminEnvelope" }
+
+  /admin/topups/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateTopup
+      summary: تعديل باقة شحن
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                priceSar: { type: number }
+                credits: { type: integer }
+                active: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TopupPackageEnvelope" }
+
+  /admin/presentation-types:
+    get:
+      tags: [admin]
+      operationId: listTypes
+      summary: قائمة أنواع العروض
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationTypeListEnvelope" }
+
+  /admin/presentation-types/{key}:
+    parameters:
+      - { name: key, in: path, required: true, schema: { type: string } }
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateType
+      summary: تعديل نوع عرض
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string }
+                description: { type: string }
+                active: { type: boolean }
+                suggestedSlides: { type: integer }
+                order: { type: integer }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresentationTypeEnvelope" }
+
+  /admin/tickets/statuses:
+    get:
+      tags: [admin]
+      operationId: listTicketStatuses
+      summary: قائمة حالات التذاكر
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketStatusListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: createTicketStatus
+      summary: إنشاء حالة تذكرة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TicketStatusConfig" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketStatusListEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateTicketStatuses
+      summary: تحديث حالات التذاكر بالجملة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: "#/components/schemas/TicketStatusConfig" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketStatusListEnvelope" }
+
+  /admin/tickets/categories:
+    get:
+      tags: [admin]
+      operationId: listTicketCategories
+      summary: قائمة تصنيفات التذاكر
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketCategoryListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: createTicketCategory
+      summary: إنشاء تصنيف تذكرة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TicketCategoryConfig" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketCategoryListEnvelope" }
+
+  /admin/export-settings:
+    get:
+      tags: [admin]
+      operationId: getExportSettings
+      summary: إعدادات التصدير
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportSettingsEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateExportSettings
+      summary: تحديث إعدادات التصدير
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExportSettings" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportSettingsEnvelope" }
+
+  /admin/tax-settings:
+    get:
+      tags: [admin]
+      operationId: getTaxSettings
+      summary: إعدادات الضريبة
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaxSettingsEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateTaxSettings
+      summary: تحديث إعدادات الضريبة
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaxSettings" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaxSettingsEnvelope" }
+
+  /admin/notification-prefs:
+    get:
+      tags: [admin]
+      operationId: getDefaultNotificationPrefs
+      summary: تفضيلات الإشعارات الافتراضية للمنصّة
+      description: |
+        القيم التي يرثها أي حساب جديد. تعديلها **لا يمسّ** المستخدمين
+        الحاليين — تفضيلاتهم الشخصية في `/notifications/prefs` تبقى كما هي.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationPreferencesEnvelope" }
+    put:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateDefaultNotificationPrefs
+      summary: تحديث التفضيلات الافتراضية
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NotificationPreferences" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationPreferencesEnvelope" }
+
+  /admin/direction-templates:
+    get:
+      tags: [admin]
+      operationId: adminListDirectionTemplates
+      summary: قوالب الاتجاهات البصرية (إدارة)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectionTemplateListEnvelope" }
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: createDirectionTemplate
+      summary: إنشاء قالب اتجاه بصري
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VisualDirectionTemplate" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectionTemplateEnvelope" }
+        "422":
+          description: VALIDATION
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/direction-templates/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: updateDirectionTemplate
+      summary: تحديث قالب اتجاه بصري
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VisualDirectionTemplate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectionTemplateEnvelope" }
+    delete:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: deleteDirectionTemplate
+      summary: حذف قالب اتجاه بصري
+      description: |
+        العروض التي اختارت هذا القالب سابقاً تحتفظ بنسختها المخزّنة من
+        الاتجاه؛ الحذف يمنع اختياره مستقبلاً فقط.
+      responses:
+        "204": { description: No Content }
+        "404":
+          description: NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/direction-templates/reorder:
+    post:
+      security: [{ cookieAuth: [], csrfToken: [] }]
+      tags: [admin]
+      operationId: reorderDirectionTemplates
+      summary: إعادة ترتيب قوالب الاتجاهات
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderedIds]
+              properties:
+                orderedIds:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectionTemplateListEnvelope" }
+        "422":
+          description: VALIDATION — القائمة لا تطابق المجموعة الحالية
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/audit:
+    get:
+      tags: [audit]
+      operationId: audit
+      summary: سجل التدقيق
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - {
+            name: actorRole,
+            in: query,
+            schema: { type: string, enum: [user, agent, admin, system] },
+          }
+        - { name: action, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditLogEnvelope" }
+
+  /mcp/manifest:
+    get:
+      tags: [mcp]
+      operationId: mcpManifest
+      summary: قائمة أدوات MCP المتاحة (عامة، بدون مصادقة)
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ManifestEnvelope" }
+
+  /mcp/tools/list_presentation_types:
+    post:
+      tags: [mcp]
+      operationId: mcpListPresentationTypes
+      summary: أداة MCP — قائمة أنواع العروض المتاحة
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpPresentationTypeListEnvelope" }
+
+  /mcp/tools/get_pricing:
+    post:
+      tags: [mcp]
+      operationId: mcpGetPricing
+      summary: أداة MCP — كلفة العمليات بالكريديت وباقات الشحن
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpPricingEnvelope" }
+
+  /mcp/tools/generate_sample_outline:
+    post:
+      tags: [mcp]
+      operationId: mcpGenerateSampleOutline
+      summary: أداة MCP — توليد مخطط تجريبي لعنوان
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [topic]
+              properties:
+                topic: { type: string }
+                slidesCount: { type: integer, default: 6, minimum: 3, maximum: 20 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpSampleOutlineEnvelope" }

@@ -1,0 +1,52 @@
+import type { AuditLogEntry } from "@/services/contracts/types";
+import { days } from "./helpers";
+
+export const initialAudit: AuditLogEntry[] = [
+  {
+    id: "au-1",
+    actorId: "admin-1",
+    actorRole: "admin",
+    action: "update_pricing",
+    entityType: "pricing",
+    entityId: "global",
+    createdAt: days(-2),
+    ipAddress: "10.0.0.4",
+    requestId: "req_a1",
+    before: { costPerSlide: 1 },
+    after: { costPerSlide: 1 },
+  },
+  {
+    id: "au-2",
+    actorId: "admin-1",
+    actorRole: "admin",
+    action: "grant_credits",
+    entityType: "user",
+    entityId: "user-paid",
+    createdAt: days(-4),
+    ipAddress: "10.0.0.4",
+    requestId: "req_a2",
+    after: { credits: 20 },
+  },
+  {
+    id: "au-3",
+    actorId: "agent-1",
+    actorRole: "agent",
+    action: "escalate_ticket",
+    entityType: "ticket",
+    entityId: "tk-4",
+    createdAt: days(-2),
+    ipAddress: "10.0.0.7",
+    requestId: "req_a3",
+  },
+  {
+    id: "au-4",
+    actorId: "admin-1",
+    actorRole: "admin",
+    action: "suspend_user",
+    entityType: "user",
+    entityId: "user-suspended-example",
+    createdAt: days(-20),
+    ipAddress: "10.0.0.4",
+    requestId: "req_a4",
+  },
+];
