@@ -107,6 +107,32 @@ shasum -a 256 -c /Users/tariq/code/frontend-mock-snapshot-2026-08-08/MANIFEST.tx
 (The MANIFEST stores hashes in `<sha>  <size>  <mtime>  <path>` format;
 extract the first two columns per line to feed a verifier of your choice.)
 
+## Running the mock suite locally
+
+This snapshot is self-contained: the in-memory mock API and its contract
+tests run without the frontend or the backend.
+
+```sh
+bun install
+bun test            # 196 tests / 15 files (Vitest, jsdom)
+bunx tsc --noEmit   # typecheck
+```
+
+Support files added on top of the mirrored set (not part of the original
+61):
+
+- `package.json`, `tsconfig.json`, `vitest.config.ts` — minimal tooling
+- `src/services/index.ts` — mock-only runtime wiring (every slice resolves
+  to the in-memory mock; types come from the same registry)
+- `src/services/registry.ts` — type-only contract surface, copied from the
+  source at snapshot commit
+- `src/services/hooks.ts` — compile-time shim for `useBalance`/`useLedger`
+  (the contract tests bind hook references but never invoke them)
+- `src/test/helpers.ts` — `resetMockState`, React-free adaptation
+- `src/lib/ids.ts` — crypto id helpers used by the mock runtime
+- `src/vite-env.d.ts` — `import.meta.env` typing
+- `store.ts` gains one additive type-only re-export (`StoredSession`)
+
 ## Scope
 
 In scope: mocks + fixtures + frontend contracts + OpenAPI specs +

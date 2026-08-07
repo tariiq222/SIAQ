@@ -35,6 +35,10 @@ import type {
   SourceFile,
 } from "@/services/contracts/types";
 import type { StoredSession, TokenStore } from "@/services/contracts/auth";
+// SIAQ-local additive re-export: the captured credits-contract.test.ts
+// imports this type from the store module directly (it imports from
+// "@/services/contracts/auth" in the current upstream source).
+export type { StoredSession } from "@/services/contracts/auth";
 import * as seed from "./seed";
 import { LocalStorageTokenStore } from "./local-storage-token-store";
 

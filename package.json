@@ -1,0 +1,16 @@
+{
+  "name": "siyaq-mock-snapshot",
+  "private": true,
+  "type": "module",
+  "description": "Read-only snapshot of the Siyaq frontend mock & contracts layer — self-contained Vitest suite for the in-memory mock API.",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "jsdom": "^30.0.1",
+    "typescript": "^5.5.0",
+    "vitest": "^3.2.0"
+  }
+}
